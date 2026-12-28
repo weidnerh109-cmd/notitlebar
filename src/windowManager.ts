@@ -2,8 +2,14 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import { WindowEntry, TITLEBAR_HEIGHT, MOTIF_HIDE_HINTS } from './types.js';
 
+interface MotifHintState {
+    xid: string;
+    original: string | null;
+}
+
 export class WindowManager {
     private _signals: Map<Meta.Window, WindowEntry> = new Map();
+    private _motifHints: Map<Meta.Window, MotifHintState> = new Map();
     private _restoreFrames: Map<
         Meta.Window,
         ReturnType<Meta.Window['get_frame_rect']>
@@ -12,8 +18,7 @@ export class WindowManager {
 
     isWindowMaximized(win: Meta.Window): boolean {
         return this._restoreFrames.has(win) ||
-            win.maximized_horizontally ||
-            win.maximized_vertically;
+            (win.maximized_horizontally && win.maximized_vertically);
     }
 
     hasMaximizedWindowInWorkspace(workspace: Meta.Workspace): boolean {
@@ -57,6 +62,7 @@ export class WindowManager {
                 GLib.source_remove(entry.idleId);
             }
             entry.ids.forEach((id: number) => win.disconnect(id));
+            this._restoreMotifHints(win);
             this._restoreWindow(win);
         }
         this._signals.clear();
@@ -93,6 +99,7 @@ export class WindowManager {
                 entry.ids.forEach((id: number) => win.disconnect(id));
                 this._signals.delete(win);
                 this._restoreFrames.delete(win);
+                this._motifHints.delete(win);
             }),
         ];
 
@@ -104,23 +111,21 @@ export class WindowManager {
         const actor = win.get_compositor_private() as Meta.WindowActor | null;
         if (!actor) return;
 
+        const isMaximized =
+            win.maximized_horizontally && win.maximized_vertically;
+
         // X11 windows must not go through the CSD resize-and-clip path.
         if (win.get_client_type() === Meta.WindowClientType.X11) {
-            const desc = win.get_description();
-            const match = desc?.match(/0x[0-9a-fA-F]+/);
-            if (match) {
-                const display = GLib.getenv('DISPLAY');
-                const displayArg = display ? `-display ${display}` : '';
-                const cmd = `xprop ${displayArg} -id ${match[0]} -f _MOTIF_WM_HINTS 32c -set _MOTIF_WM_HINTS "${MOTIF_HIDE_HINTS}"`;
-                GLib.spawn_command_line_async(cmd);
+            if (isMaximized) {
+                this._hideMotifDecorations(win);
+            } else {
+                this._restoreMotifHints(win);
             }
             return;
         }
 
         // Handle Wayland / CSD windows when maximized
-        const isMaximized = win.maximized_horizontally && win.maximized_vertically;
         if (!isMaximized) return;
-
         const workArea = win.get_work_area_current_monitor();
 
         win.unmaximize();
@@ -149,6 +154,93 @@ export class WindowManager {
             );
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    private _hideMotifDecorations(win: Meta.Window): void {
+        if (this._motifHints.has(win)) return;
+
+        const desc = win.get_description();
+        const match = desc?.match(/0x[0-9a-fA-F]+/);
+        if (!match) return;
+
+        const xid = match[0];
+        const output = this._runXpropSync([
+            ...this._xpropWindowArgs(xid),
+            '_MOTIF_WM_HINTS',
+        ]);
+        const property = output.match(
+            /^_MOTIF_WM_HINTS(?:\([^)]*\))?\s*=\s*(.+)$/m
+        );
+        const original = property?.[1].trim() ?? null;
+        if (!property && !output.includes('not found')) {
+            throw new Error(`Could not read _MOTIF_WM_HINTS for ${xid}: ${output.trim()}`);
+        }
+
+        this._motifHints.set(win, { xid, original });
+        this._runXpropAsync([
+            ...this._xpropWindowArgs(xid),
+            '-f',
+            '_MOTIF_WM_HINTS',
+            '32c',
+            '-set',
+            '_MOTIF_WM_HINTS',
+            MOTIF_HIDE_HINTS,
+        ]);
+    }
+
+    private _restoreMotifHints(win: Meta.Window): void {
+        const state = this._motifHints.get(win);
+        if (!state) return;
+
+        this._motifHints.delete(win);
+        const args = this._xpropWindowArgs(state.xid);
+        if (state.original === null) {
+            this._runXpropAsync([...args, '-remove', '_MOTIF_WM_HINTS']);
+        } else {
+            this._runXpropAsync([
+                ...args,
+                '-f',
+                '_MOTIF_WM_HINTS',
+                '32c',
+                '-set',
+                '_MOTIF_WM_HINTS',
+                state.original,
+            ]);
+        }
+    }
+
+    private _xpropWindowArgs(xid: string): string[] {
+        const display = GLib.getenv('DISPLAY');
+        return [
+            ...(display ? ['-display', display] : []),
+            '-id',
+            xid,
+        ];
+    }
+
+    private _runXpropSync(args: string[]): string {
+        const [, stdout, stderr, status] = GLib.spawn_sync(
+            null,
+            ['xprop', ...args],
+            null,
+            GLib.SpawnFlags.SEARCH_PATH,
+            null
+        );
+        if (status !== 0) {
+            const error = new TextDecoder().decode(stderr ?? new Uint8Array());
+            throw new Error(`xprop failed: ${error.trim()}`);
+        }
+        return new TextDecoder().decode(stdout ?? new Uint8Array());
+    }
+
+    private _runXpropAsync(args: string[]): void {
+        GLib.spawn_async(
+            null,
+            ['xprop', ...args],
+            null,
+            GLib.SpawnFlags.SEARCH_PATH,
+            null
+        );
     }
 
     private _restoreWindow(
