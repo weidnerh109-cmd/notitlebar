@@ -1,0 +1,8 @@
+{
+  "name": "No title bar",
+  "description": "Remove the title bar and move the Menu bar into the Gnome Panel",
+  "uuid": "notitlebar@henrikweidner.de",
+  "shell-version": [
+    "50"
+  ]
+}
