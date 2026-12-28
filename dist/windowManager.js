@@ -82,8 +82,8 @@ export class WindowManager {
         const actor = win.get_compositor_private();
         if (!actor)
             return;
-        // 1. Handle X11 windows via _MOTIF_WM_HINTS
-        if (win.get_client_type() === Meta.WindowClientType.X11 && win.decorated) {
+        // X11 windows must not go through the CSD resize-and-clip path.
+        if (win.get_client_type() === Meta.WindowClientType.X11) {
             const desc = win.get_description();
             const match = desc?.match(/0x[0-9a-fA-F]+/);
             if (match) {
@@ -94,7 +94,7 @@ export class WindowManager {
             }
             return;
         }
-        // 2. Handle Wayland / CSD windows when maximized
+        // Handle Wayland / CSD windows when maximized
         const isMaximized = win.maximized_horizontally && win.maximized_vertically;
         if (!isMaximized)
             return;
