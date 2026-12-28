@@ -15,10 +15,11 @@ export default class HideTitlebarExtension extends Extension {
     _focusedWindow = null;
     _focusedWindowIds = [];
     _windowManager = null;
-    _trackedWindow = null;
     _windowSignalId = 0;
     _focusSignalId = 0;
+    _workspaceSignalId = 0;
     _controlUpdateIdleId = null;
+    _workspaceWindowSignals = new Map();
     enable() {
         this._indicator = new PanelMenu.Button(0.0, this.metadata.name, true);
         this._controls = new St.BoxLayout({
@@ -62,12 +63,33 @@ export default class HideTitlebarExtension extends Extension {
         this._onFocusChanged();
         this._windowManager = new WindowManager();
         this._windowManager.enable();
+        this._windowSignalId = global.display.connect('window-created', (_display, win) => {
+            this._trackWindowForVisibility(win);
+            this._scheduleControlStateUpdate();
+        });
+        this._workspaceSignalId = global.workspace_manager.connect('active-workspace-changed', () => this._scheduleControlStateUpdate());
+        global.display.list_all_windows().forEach(win => {
+            this._trackWindowForVisibility(win);
+        });
+        this._updatePanelVisibility();
     }
     disable() {
         if (this._focusSignalId !== 0) {
             global.display.disconnect(this._focusSignalId);
             this._focusSignalId = 0;
         }
+        if (this._windowSignalId !== 0) {
+            global.display.disconnect(this._windowSignalId);
+            this._windowSignalId = 0;
+        }
+        if (this._workspaceSignalId !== 0) {
+            global.workspace_manager.disconnect(this._workspaceSignalId);
+            this._workspaceSignalId = 0;
+        }
+        for (const [win, ids] of this._workspaceWindowSignals) {
+            ids.forEach(id => win.disconnect(id));
+        }
+        this._workspaceWindowSignals.clear();
         if (this._controlUpdateIdleId !== null) {
             GLib.source_remove(this._controlUpdateIdleId);
             this._controlUpdateIdleId = null;
@@ -81,6 +103,10 @@ export default class HideTitlebarExtension extends Extension {
         if (this._controls) {
             this._controls.destroy();
             this._controls = null;
+        }
+        if (this._indicator) {
+            this._indicator.destroy();
+            this._indicator = null;
         }
         this._minimizeButton = null;
         this._maximizeButton = null;
@@ -136,6 +162,7 @@ export default class HideTitlebarExtension extends Extension {
         if (this._maximizeButton) {
             this._maximizeButton.accessible_name = maximized ? 'Restore' : 'Maximize';
         }
+        this._updatePanelVisibility();
     }
     _scheduleControlStateUpdate() {
         if (this._controlUpdateIdleId !== null)
@@ -145,6 +172,33 @@ export default class HideTitlebarExtension extends Extension {
             this._updateControlState();
             return GLib.SOURCE_REMOVE;
         });
+    }
+    _updatePanelVisibility() {
+        if (!this._indicator)
+            return;
+        const workspace = global.workspace_manager.get_active_workspace();
+        this._indicator.visible = this._windowManager
+            ? this._windowManager.hasMaximizedWindowInWorkspace(workspace)
+            : false;
+    }
+    _trackWindowForVisibility(win) {
+        if (this._workspaceWindowSignals.has(win))
+            return;
+        const ids = [
+            win.connect('notify::maximized-horizontally', () => this._scheduleControlStateUpdate()),
+            win.connect('notify::maximized-vertically', () => this._scheduleControlStateUpdate()),
+            win.connect('notify::minimized', () => this._scheduleControlStateUpdate()),
+            win.connect('workspace-changed', () => this._scheduleControlStateUpdate()),
+            win.connect('unmanaging', () => {
+                const signalIds = this._workspaceWindowSignals.get(win);
+                if (!signalIds)
+                    return;
+                signalIds.forEach(id => win.disconnect(id));
+                this._workspaceWindowSignals.delete(win);
+                this._scheduleControlStateUpdate();
+            }),
+        ];
+        this._workspaceWindowSignals.set(win, ids);
     }
     _disconnectFocusedWindow() {
         if (this._focusedWindow) {

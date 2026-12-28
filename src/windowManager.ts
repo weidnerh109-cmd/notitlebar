@@ -16,6 +16,12 @@ export class WindowManager {
             win.maximized_vertically;
     }
 
+    hasMaximizedWindowInWorkspace(workspace: Meta.Workspace): boolean {
+        return workspace.list_windows().some(
+            win => !win.minimized && this.isWindowMaximized(win)
+        );
+    }
+
     restoreWindow(win: Meta.Window): void {
         const frame = this._restoreFrames.get(win);
         if (!frame) {
