@@ -1,10 +1,13 @@
 import Meta from 'gi://Meta';
 import St from 'gi://St';
+import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import { WindowManager } from './windowManager.js';
 
 export default class HideTitlebarExtension extends Extension {
+    private _indicator: PanelMenu.Button | null = null;
     private _controls: St.BoxLayout | null = null;
     private _minimizeButton: St.Button | null = null;
     private _maximizeButton: St.Button | null = null;
@@ -15,17 +18,22 @@ export default class HideTitlebarExtension extends Extension {
     private _focusedWindowIds: number[] = [];
     private _windowManager: WindowManager | null = null;
 
+    private _trackedWindow: Meta.Window | null = null;
+    private _windowSignalId = 0;
+    private _focusSignalId = 0;
+
     enable(): void {
+        this._indicator = new PanelMenu.Button(0.0, this.metadata.name, true);
         this._controls = new St.BoxLayout({
             style_class: 'panel-status-menu-box',
-        });
+            y_align: Clutter.ActorAlign.CENTER,
+        });;
 
         const [minimizeButton] = this._createControlButton(
             'window-minimize-symbolic',
             'Minimize'
         );
         this._minimizeButton = minimizeButton;
-        this._controls.add_child(minimizeButton);
         minimizeButton.connect('clicked', () => this._focusedWindow?.minimize());
 
         const [maximizeButton, maximizeIcon] = this._createControlButton(
@@ -34,7 +42,7 @@ export default class HideTitlebarExtension extends Extension {
         );
         this._maximizeButton = maximizeButton;
         this._maximizeIcon = maximizeIcon;
-        this._controls.add_child(maximizeButton);
+        
         maximizeButton.connect('clicked', () => {
             const win = this._focusedWindow;
             if (!win) return;
@@ -51,23 +59,25 @@ export default class HideTitlebarExtension extends Extension {
             'Close'
         );
         this._closeButton = closeButton;
-        this._controls.add_child(closeButton);
+        
         closeButton.connect('clicked', () => {
             this._focusedWindow?.['delete'](global.get_current_time());
         });
 
-        const activities = Main.panel.statusArea.activities;
-        const leftBox = activities?.get_parent();
-        if (!leftBox) {
-            throw new Error('GNOME Shell Activities button is unavailable');
-        }
-        leftBox.insert_child_at_index(this._controls, 0);
+        this._controls.add_child(minimizeButton);
+        this._controls.add_child(maximizeButton);
+        this._controls.add_child(closeButton);
+        this._indicator.add_child(this._controls);
 
-        this._focusWindowId = global.display.connect(
+        // Add to top bar: (role, indicator, position, box: 'left' | 'center' | 'right')
+        Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
+        
+        this._focusSignalId = global.display.connect(
             'notify::focus-window',
-            () => this._updateFocusedWindow()
+            () => this._onFocusChanged()
         );
-        this._updateFocusedWindow();
+
+        this._onFocusChanged();
 
         this._windowManager = new WindowManager();
         this._windowManager.enable();
@@ -112,7 +122,7 @@ export default class HideTitlebarExtension extends Extension {
         return [button, icon];
     }
 
-    private _updateFocusedWindow(): void {
+    private _onFocusChanged(): void {
         this._disconnectFocusedWindow();
         this._focusedWindow = global.display.focus_window;
 
