@@ -1,0 +1,29 @@
+# Node.js / TypeScript dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Compiled JavaScript output & build folders
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# GNOME Extension compiled files & packaging
+schemas/gschemas.compiled
+*.zip
+locale/
+*.mo
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+Thumbs.db
