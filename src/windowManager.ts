@@ -4,7 +4,28 @@ import { WindowEntry, TITLEBAR_HEIGHT, MOTIF_HIDE_HINTS } from './types.js';
 
 export class WindowManager {
     private _signals: Map<Meta.Window, WindowEntry> = new Map();
+    private _restoreFrames: Map<
+        Meta.Window,
+        ReturnType<Meta.Window['get_frame_rect']>
+    > = new Map();
     private _windowCreatedId: number | null = null;
+
+    isWindowMaximized(win: Meta.Window): boolean {
+        return this._restoreFrames.has(win) ||
+            win.maximized_horizontally ||
+            win.maximized_vertically;
+    }
+
+    restoreWindow(win: Meta.Window): void {
+        const frame = this._restoreFrames.get(win);
+        if (!frame) {
+            win.unmaximize();
+            return;
+        }
+
+        this._restoreFrames.delete(win);
+        this._restoreWindow(win, frame);
+    }
 
     enable(): void {
         this._windowCreatedId = global.display.connect(
@@ -65,6 +86,7 @@ export class WindowManager {
                 }
                 entry.ids.forEach((id: number) => win.disconnect(id));
                 this._signals.delete(win);
+                this._restoreFrames.delete(win);
             }),
         ];
 
@@ -96,6 +118,8 @@ export class WindowManager {
         const workArea = win.get_work_area_current_monitor();
 
         win.unmaximize();
+        const restoreFrame = win.get_frame_rect();
+        this._restoreFrames.set(win, restoreFrame);
         win.move_resize_frame(
             true,
             workArea.x,
@@ -121,10 +145,23 @@ export class WindowManager {
         });
     }
 
-    private _restoreWindow(win: Meta.Window): void {
+    private _restoreWindow(
+        win: Meta.Window,
+        frame = this._restoreFrames.get(win)
+    ): void {
         const actor = win.get_compositor_private() as Meta.WindowActor | null;
         if (actor) {
             actor.remove_clip();
+        }
+        if (frame) {
+            win.move_resize_frame(
+                true,
+                frame.x,
+                frame.y,
+                frame.width,
+                frame.height
+            );
+            this._restoreFrames.delete(win);
         }
     }
 }

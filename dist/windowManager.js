@@ -3,7 +3,22 @@ import Meta from 'gi://Meta';
 import { TITLEBAR_HEIGHT, MOTIF_HIDE_HINTS } from './types.js';
 export class WindowManager {
     _signals = new Map();
+    _restoreFrames = new Map();
     _windowCreatedId = null;
+    isWindowMaximized(win) {
+        return this._restoreFrames.has(win) ||
+            win.maximized_horizontally ||
+            win.maximized_vertically;
+    }
+    restoreWindow(win) {
+        const frame = this._restoreFrames.get(win);
+        if (!frame) {
+            win.unmaximize();
+            return;
+        }
+        this._restoreFrames.delete(win);
+        this._restoreWindow(win, frame);
+    }
     enable() {
         this._windowCreatedId = global.display.connect('window-created', (_display, win) => this._trackWindow(win));
         global.get_window_actors().forEach((actor) => {
@@ -54,6 +69,7 @@ export class WindowManager {
                 }
                 entry.ids.forEach((id) => win.disconnect(id));
                 this._signals.delete(win);
+                this._restoreFrames.delete(win);
             }),
         ];
         this._signals.set(win, entry);
@@ -81,6 +97,8 @@ export class WindowManager {
             return;
         const workArea = win.get_work_area_current_monitor();
         win.unmaximize();
+        const restoreFrame = win.get_frame_rect();
+        this._restoreFrames.set(win, restoreFrame);
         win.move_resize_frame(true, workArea.x, workArea.y - TITLEBAR_HEIGHT, workArea.width, workArea.height + TITLEBAR_HEIGHT);
         // Apply clip on the next frame after Mutter updates frame/buffer rects
         GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
@@ -93,10 +111,14 @@ export class WindowManager {
             return GLib.SOURCE_REMOVE;
         });
     }
-    _restoreWindow(win) {
+    _restoreWindow(win, frame = this._restoreFrames.get(win)) {
         const actor = win.get_compositor_private();
         if (actor) {
             actor.remove_clip();
+        }
+        if (frame) {
+            win.move_resize_frame(true, frame.x, frame.y, frame.width, frame.height);
+            this._restoreFrames.delete(win);
         }
     }
 }

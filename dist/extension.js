@@ -1,3 +1,4 @@
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -12,12 +13,12 @@ export default class HideTitlebarExtension extends Extension {
     _maximizeIcon = null;
     _closeButton = null;
     _focusedWindow = null;
-    _focusWindowId = null;
     _focusedWindowIds = [];
     _windowManager = null;
     _trackedWindow = null;
     _windowSignalId = 0;
     _focusSignalId = 0;
+    _controlUpdateIdleId = null;
     enable() {
         this._indicator = new PanelMenu.Button(0.0, this.metadata.name, true);
         this._controls = new St.BoxLayout({
@@ -35,12 +36,16 @@ export default class HideTitlebarExtension extends Extension {
             const win = this._focusedWindow;
             if (!win)
                 return;
-            if (win.maximized_horizontally || win.maximized_vertically) {
+            if (this._windowManager?.isWindowMaximized(win)) {
+                this._windowManager.restoreWindow(win);
+            }
+            else if (win.maximized_horizontally || win.maximized_vertically) {
                 win.unmaximize();
             }
             else {
                 win.maximize();
             }
+            this._updateControlState();
         });
         const [closeButton] = this._createControlButton('window-close-symbolic', 'Close');
         this._closeButton = closeButton;
@@ -59,9 +64,13 @@ export default class HideTitlebarExtension extends Extension {
         this._windowManager.enable();
     }
     disable() {
-        if (this._focusWindowId !== null) {
-            global.display.disconnect(this._focusWindowId);
-            this._focusWindowId = null;
+        if (this._focusSignalId !== 0) {
+            global.display.disconnect(this._focusSignalId);
+            this._focusSignalId = 0;
+        }
+        if (this._controlUpdateIdleId !== null) {
+            GLib.source_remove(this._controlUpdateIdleId);
+            this._controlUpdateIdleId = null;
         }
         this._disconnectFocusedWindow();
         this._focusedWindow = null;
@@ -97,15 +106,16 @@ export default class HideTitlebarExtension extends Extension {
         this._focusedWindow = global.display.focus_window;
         if (this._focusedWindow) {
             this._focusedWindowIds = [
-                this._focusedWindow.connect('notify::maximized-horizontally', () => this._updateControlState()),
-                this._focusedWindow.connect('notify::maximized-vertically', () => this._updateControlState()),
+                this._focusedWindow.connect('notify::maximized-horizontally', () => this._scheduleControlStateUpdate()),
+                this._focusedWindow.connect('notify::maximized-vertically', () => this._scheduleControlStateUpdate()),
             ];
         }
         this._updateControlState();
     }
     _updateControlState() {
         const win = this._focusedWindow;
-        const maximized = Boolean(win && (win.maximized_horizontally || win.maximized_vertically));
+        const maximized = Boolean(win && (this._windowManager?.isWindowMaximized(win) ??
+            (win.maximized_horizontally || win.maximized_vertically)));
         if (this._minimizeButton) {
             this._minimizeButton.reactive = Boolean(win?.can_minimize());
             this._minimizeButton.can_focus = Boolean(win?.can_minimize());
@@ -126,6 +136,15 @@ export default class HideTitlebarExtension extends Extension {
         if (this._maximizeButton) {
             this._maximizeButton.accessible_name = maximized ? 'Restore' : 'Maximize';
         }
+    }
+    _scheduleControlStateUpdate() {
+        if (this._controlUpdateIdleId !== null)
+            return;
+        this._controlUpdateIdleId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            this._controlUpdateIdleId = null;
+            this._updateControlState();
+            return GLib.SOURCE_REMOVE;
+        });
     }
     _disconnectFocusedWindow() {
         if (this._focusedWindow) {
